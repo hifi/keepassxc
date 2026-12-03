@@ -24,6 +24,7 @@
 #include "sshagent/SSHAgent.h"
 
 #include <QElapsedTimer>
+#include <QTemporaryDir>
 #include <QTest>
 
 QTEST_GUILESS_MAIN(TestSSHAgent)
@@ -295,6 +296,10 @@ void TestSSHAgent::testKeyGenEd25519()
 
 void TestSSHAgent::testKeyGenMLDSA44Ed25519()
 {
+    if (!OpenSSHKeyGen::supportsMLDSA44Ed25519()) {
+        QSKIP("Botan was built without ML-DSA support");
+    }
+
     // ML-DSA 44 + Ed25519 keys are only supported starting with OpenSSH 10.6
     QProcess sshQuery;
     sshQuery.start("ssh", {"-Q", "key"});
@@ -315,6 +320,30 @@ void TestSSHAgent::testKeyGenMLDSA44Ed25519()
 
     QVERIFY(OpenSSHKeyGen::generateMLDSA44Ed25519(key));
     QCOMPARE(key.type(), QString("ssh-mldsa44-ed25519"));
+
+    // Sign and verify with OpenSSH: catches a private key that does not match its public key
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile keyFile(dir.filePath("id_mldsa44_ed25519"));
+    QVERIFY(keyFile.open(QIODevice::WriteOnly));
+    keyFile.write(key.privateKey().toLatin1());
+    keyFile.close();
+    keyFile.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    QFile message(dir.filePath("message"));
+    QVERIFY(message.open(QIODevice::WriteOnly));
+    message.write("KeePassXC");
+    message.close();
+
+    QProcess sign;
+    sign.start("ssh-keygen", {"-Y", "sign", "-q", "-n", "test", "-f", keyFile.fileName(), message.fileName()});
+    QVERIFY(sign.waitForFinished());
+    QCOMPARE(sign.exitCode(), 0);
+
+    QProcess verify;
+    verify.setStandardInputFile(message.fileName());
+    verify.start("ssh-keygen", {"-Y", "check-novalidate", "-n", "test", "-s", message.fileName() + ".sig"});
+    QVERIFY(verify.waitForFinished());
+    QCOMPARE(verify.exitCode(), 0);
 
     QVERIFY(agent.addIdentity(key, settings, m_uuid));
     QVERIFY(agent.checkIdentity(key, keyInAgent) && keyInAgent);

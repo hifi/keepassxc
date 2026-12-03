@@ -37,7 +37,9 @@ OpenSSHKeyGenDialog::OpenSSHKeyGenDialog(QWidget* parent)
     m_ui->typeComboBox->addItem("Ed25519");
     m_ui->typeComboBox->addItem("RSA");
     m_ui->typeComboBox->addItem("ECDSA");
-    m_ui->typeComboBox->addItem("ML-DSA 44 + Ed25519");
+    if (OpenSSHKeyGen::supportsMLDSA44Ed25519()) {
+        m_ui->typeComboBox->addItem("ML-DSA 44 + Ed25519");
+    }
 
     QString user = QProcessEnvironment::systemEnvironment().value("USER");
     m_ui->commentLineEdit->setText(user + "@" + QHostInfo::localHostName());

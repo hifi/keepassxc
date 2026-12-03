@@ -25,10 +25,11 @@
 #include <botan/ec_group.h>
 #include <botan/ecdsa.h>
 #include <botan/ed25519.h>
-#include <botan/ml_dsa.h>
 #include <botan/rsa.h>
-#include <botan/system_rng.h>
 #include <botan/version.h>
+#ifdef BOTAN_HAS_ML_DSA
+#include <botan/ml_dsa.h>
+#endif
 #if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 11, 0)
 #include <botan/ec_group.h>
 #endif
@@ -152,47 +153,60 @@ namespace OpenSSHKeyGen
         }
     }
 
+    bool supportsMLDSA44Ed25519()
+    {
+#ifdef BOTAN_HAS_ML_DSA
+        return true;
+#else
+        return false;
+#endif
+    }
+
     bool generateMLDSA44Ed25519(OpenSSHKey& key)
     {
-        // Generate ML-DSA-44 key pair
-        Botan::ML_DSA_PrivateKey mldsaKey(Botan::system_rng(), Botan::ML_DSA_Mode(Botan::DilithiumMode::ML_DSA_4x4));
-
-        // Generate Ed25519 key pair
+#ifdef BOTAN_HAS_ML_DSA
         auto rng = randomGen()->getRng();
-        Botan::Ed25519_PrivateKey ed25519Key(*rng);
 
-        // Composite public key: ML-DSA public key (1312 bytes) || Ed25519 public key (32 bytes)
-        QByteArray compositePublicKey;
-        compositePublicKey.append(reinterpret_cast<const char*>(mldsaKey.raw_public_key_bits().data()),
-                                  mldsaKey.raw_public_key_bits().size());
-        compositePublicKey.append(reinterpret_cast<const char*>(ed25519Key.get_public_key().data()),
-                                  ed25519Key.get_public_key().size());
+        try {
+            Botan::ML_DSA_PrivateKey mldsaKey(*rng, Botan::ML_DSA_Mode(Botan::DilithiumMode::ML_DSA_4x4));
+            Botan::Ed25519_PrivateKey ed25519Key(*rng);
 
-        QByteArray publicData;
-        BinaryStream publicStream(&publicData);
-        std::vector<uint8_t> pubVec(compositePublicKey.begin(), compositePublicKey.end());
-        vectorToStream(pubVec, publicStream);
+            // OpenSSH stores the ML-DSA seed, older Botan versions may only give the expanded key
+            auto privateKey = mldsaKey.raw_private_key_bits();
+            if (privateKey.size() != 32) {
+                return false;
+            }
+            // Botan keeps Ed25519 private keys as seed || public key, OpenSSH wants the seed only
+            auto ed25519Private = ed25519Key.raw_private_key_bits();
+            privateKey.insert(privateKey.end(), ed25519Private.begin(), ed25519Private.begin() + 32);
 
-        // Private key data: composite public key || ML-DSA seed (32 bytes) || Ed25519 seed (32 bytes)
-        QByteArray compositePrivateKey;
-        compositePrivateKey.append(reinterpret_cast<const char*>(mldsaKey.raw_private_key_bits().data()),
-                                   mldsaKey.raw_private_key_bits().size());
-        // Ed25519 private key is 64 bytes (public key || seed), but we only need the 32-byte seed
-        auto ed25519Priv = ed25519Key.raw_private_key_bits();
-        compositePrivateKey.append(reinterpret_cast<const char*>(ed25519Priv.data() + 32), 32);
+            // Public key: ML-DSA-44 public key (1312 bytes) || Ed25519 public key (32 bytes)
+            auto publicKey = mldsaKey.raw_public_key_bits();
+            const auto& ed25519Public = ed25519Key.get_public_key();
+            publicKey.insert(publicKey.end(), ed25519Public.begin(), ed25519Public.end());
 
-        QByteArray privateData;
-        BinaryStream privateStream(&privateData);
-        std::vector<uint8_t> pubVec2(compositePublicKey.begin(), compositePublicKey.end());
-        std::vector<uint8_t> privVec(compositePrivateKey.begin(), compositePrivateKey.end());
-        vectorToStream(pubVec2, privateStream);
-        vectorToStream(privVec, privateStream);
+            QByteArray publicData;
+            BinaryStream publicStream(&publicData);
+            vectorToStream(publicKey, publicStream);
 
-        key.setType("ssh-mldsa44-ed25519");
-        key.setCheck(randomGen()->randomUInt(std::numeric_limits<quint32>::max() - 1) + 1);
-        key.setPublicData(publicData);
-        key.setPrivateData(privateData);
-        key.setComment("id_mldsa44_ed25519");
-        return true;
+            // Private key: public key || ML-DSA seed (32 bytes) || Ed25519 seed (32 bytes)
+            QByteArray privateData;
+            BinaryStream privateStream(&privateData);
+            vectorToStream(publicKey, privateStream);
+            vectorToStream(privateKey, privateStream);
+
+            key.setType("ssh-mldsa44-ed25519");
+            key.setCheck(randomGen()->randomUInt(std::numeric_limits<quint32>::max() - 1) + 1);
+            key.setPublicData(publicData);
+            key.setPrivateData(privateData);
+            key.setComment("id_mldsa44_ed25519");
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
+#else
+        Q_UNUSED(key);
+        return false;
+#endif
     }
 } // namespace OpenSSHKeyGen
